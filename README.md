@@ -8,7 +8,13 @@ Claude Code's background-session list only shows sessions that ran in the backgr
 
 ## Install
 
-Requires Rust 1.88 or newer and the Claude Code CLI (`claude`) on your `PATH`.
+Requires the Claude Code CLI (`claude`) on your `PATH` and Rust 1.88 or newer to build. Linux only for now; macOS should work but is untested.
+
+```
+cargo install --locked --git https://github.com/koenhendriks/claude-sessions
+```
+
+Or from a checkout:
 
 ```
 git clone https://github.com/koenhendriks/claude-sessions.git
@@ -50,3 +56,20 @@ Markers: ● running background session, ◆ background session (stopped or done
 ## Index
 
 Transcripts in `~/.claude/projects/*/*.jsonl` are scanned in parallel and cached in `~/.cache/claude-sessions/index.json`, keyed on mtime and size, so only changed transcripts are rescanned. Only metadata lines, your prompts and Claude's text replies are read; tool calls and tool output are skipped. `CLAUDE_CONFIG_DIR` and `XDG_CACHE_HOME` are respected.
+
+## Development
+
+```
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+```
+
+Development happens on a private GitLab instance; this GitHub repository is a read-only mirror of it. CI (`.gitlab-ci.yml`) runs these checks on every branch and merge request, plus a build on Rust 1.88 to keep the declared minimum version honest.
+
+## Releasing
+
+1. Bump `version` in `Cargo.toml` and run `cargo build` so `Cargo.lock` follows.
+2. Commit, then tag and push: `git tag v0.2.0 && git push origin main v0.2.0`.
+
+The tag pipeline checks that the tag matches `Cargo.toml`, builds a static x86_64 Linux binary, uploads it with a SHA-256 checksum to the package registry, and publishes a release whose notes list the commits since the previous tag.

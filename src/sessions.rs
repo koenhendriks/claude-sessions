@@ -73,7 +73,9 @@ pub fn claude_dir() -> PathBuf {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 fn cache_path() -> PathBuf {
@@ -96,11 +98,15 @@ pub fn load_sessions() -> Vec<Session> {
     let mut files = Vec::new();
     if let Ok(projects) = fs::read_dir(claude_dir().join("projects")) {
         for project in projects.flatten() {
-            let Ok(entries) = fs::read_dir(project.path()) else { continue };
+            let Ok(entries) = fs::read_dir(project.path()) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 // Skips leftovers like "<uuid>.orphaned-<ts>-<hash>.jsonl".
-                let is_session = path.file_stem().is_some_and(|s| s.len() == 36 && !s.to_string_lossy().contains('.'));
+                let is_session = path
+                    .file_stem()
+                    .is_some_and(|s| s.len() == 36 && !s.to_string_lossy().contains('.'));
                 if path.extension().is_some_and(|e| e == "jsonl")
                     && is_session
                     && let Ok(meta) = entry.metadata()
@@ -165,7 +171,10 @@ pub fn load_sessions() -> Vec<Session> {
 
 fn scan_file(path: &Path) -> Option<Session> {
     let id = path.file_stem()?.to_string_lossy().into_owned();
-    let mut s = Session { id, ..Default::default() };
+    let mut s = Session {
+        id,
+        ..Default::default()
+    };
     let mut reader = BufReader::new(File::open(path).ok()?);
     let mut line = Vec::new();
 
@@ -189,8 +198,12 @@ fn scan_file(path: &Path) -> Option<Session> {
             _ => None,
         };
         if let (Some(tag), Some(field)) = (tag, field) {
-            let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
-            let Some(val) = v.get(field).and_then(Value::as_str) else { continue };
+            let Ok(v) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            let Some(val) = v.get(field).and_then(Value::as_str) else {
+                continue;
+            };
             let val = val.to_string();
             match tag {
                 b"custom-title" => s.custom_title = Some(val),
@@ -218,7 +231,9 @@ fn scan_file(path: &Path) -> Option<Session> {
         if !need_cwd && !need_prompt && !need_chat {
             continue;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
         if need_cwd {
             s.cwd = v.get("cwd").and_then(Value::as_str).map(String::from);
         }
@@ -233,7 +248,8 @@ fn scan_file(path: &Path) -> Option<Session> {
                 }
                 command
             } else {
-                s.first_prompt.get_or_insert_with(|| truncate(&text, PROMPT_CHARS));
+                s.first_prompt
+                    .get_or_insert_with(|| truncate(&text, PROMPT_CHARS));
                 Some(text)
             };
             if let Some(prompt) = prompt {
@@ -314,7 +330,11 @@ fn one_line(s: &str) -> String {
 }
 
 fn first_line(s: &str) -> String {
-    s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
+    s.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -327,13 +347,20 @@ fn truncate(s: &str, max: usize) -> String {
 /// Background jobs by session id, from `~/.claude/jobs/*/state.json`.
 pub fn load_jobs() -> HashMap<String, Job> {
     let mut jobs = HashMap::new();
-    let Ok(dirs) = fs::read_dir(claude_dir().join("jobs")) else { return jobs };
+    let Ok(dirs) = fs::read_dir(claude_dir().join("jobs")) else {
+        return jobs;
+    };
     for dir in dirs.flatten() {
-        let Ok(bytes) = fs::read(dir.path().join("state.json")) else { continue };
-        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        let Ok(bytes) = fs::read(dir.path().join("state.json")) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
         let get = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
         let job = Job {
-            short: get("daemonShort").unwrap_or_else(|| dir.file_name().to_string_lossy().into_owned()),
+            short: get("daemonShort")
+                .unwrap_or_else(|| dir.file_name().to_string_lossy().into_owned()),
             state: get("state").unwrap_or_default(),
             name: get("name"),
         };
@@ -349,13 +376,23 @@ pub fn load_jobs() -> HashMap<String, Job> {
 /// Sessions that are currently running anywhere, by session id. Slow (spawns the CLI), so call it off the UI thread.
 pub fn load_live() -> HashMap<String, Live> {
     let mut live = HashMap::new();
-    let Ok(out) = Command::new("claude").args(["agents", "--json"]).output() else { return live };
-    let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&out.stdout) else { return live };
+    let Ok(out) = Command::new("claude").args(["agents", "--json"]).output() else {
+        return live;
+    };
+    let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return live;
+    };
     for item in items {
-        let Some(id) = item.get("sessionId").and_then(Value::as_str) else { continue };
+        let Some(id) = item.get("sessionId").and_then(Value::as_str) else {
+            continue;
+        };
         let entry = match item.get("kind").and_then(Value::as_str) {
             Some("background") => Live::Background {
-                status: item.get("status").and_then(Value::as_str).unwrap_or("running").into(),
+                status: item
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("running")
+                    .into(),
             },
             _ => Live::Interactive {
                 pid: item.get("pid").and_then(Value::as_u64).unwrap_or(0),
@@ -364,4 +401,98 @@ pub fn load_live() -> HashMap<String, Live> {
         live.insert(id.to_string(), entry);
     }
     live
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan(lines: &[&str]) -> Session {
+        let dir = std::env::temp_dir().join(format!(
+            "claude-sessions-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("00000000-0000-4000-8000-000000000001.jsonl");
+        fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let s = scan_file(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        s
+    }
+
+    #[test]
+    fn reads_metadata_prompts_and_replies() {
+        let s = scan(&[
+            r#"{"type":"user","message":{"role":"user","content":"<local-command-caveat>Caveat: ignore</local-command-caveat>"},"isMeta":true,"cwd":"/srv/app"}"#,
+            r#"{"parentUuid":null,"type":"user","message":{"role":"user","content":"Cart totals are off by one cent"},"cwd":"/srv/app"}"#,
+            r#"{"parentUuid":"a","type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"huge output"}]},"cwd":"/srv/app/sub"}"#,
+            r#"{"parentUuid":"b","type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"The rounding\nhappens too early."}]},"cwd":"/srv/app"}"#,
+            r#"{"parentUuid":"c","type":"user","message":{"role":"user","content":"Can we add a regression test?"},"cwd":"/srv/app"}"#,
+            r#"{"type":"ai-title","aiTitle":"Old title","sessionId":"x"}"#,
+            r#"{"type":"ai-title","aiTitle":"Checkout totals off by a cent","sessionId":"x"}"#,
+            r#"{"type":"last-prompt","lastPrompt":"Can we add a regression test?","sessionId":"x"}"#,
+            r#"{"type":"pr-link","sessionId":"x","prUrl":"https://git.example.com/pr/1"}"#,
+            r#"{"type":"pr-link","sessionId":"x","prUrl":"https://git.example.com/pr/1"}"#,
+            r#"{"type":"continued-in","sessionId":"x","continuedInSessionId":"next"}"#,
+        ]);
+        assert_eq!(s.id, "00000000-0000-4000-8000-000000000001");
+        assert_eq!(
+            s.cwd.as_deref(),
+            Some("/srv/app"),
+            "first cwd wins, later folder changes do not"
+        );
+        assert_eq!(
+            s.first_prompt.as_deref(),
+            Some("Cart totals are off by one cent")
+        );
+        assert_eq!(
+            s.prompts,
+            "Cart totals are off by one cent\nCan we add a regression test?"
+        );
+        assert_eq!(
+            s.chat, "The rounding happens too early.",
+            "only text blocks, flattened to one line"
+        );
+        assert_eq!(
+            s.ai_title.as_deref(),
+            Some("Checkout totals off by a cent"),
+            "latest title wins"
+        );
+        assert_eq!(s.prs, ["https://git.example.com/pr/1"]);
+        assert_eq!(s.continued_in.as_deref(), Some("next"));
+        assert_eq!(s.title(None), "Checkout totals off by a cent");
+    }
+
+    #[test]
+    fn slash_command_sessions_get_a_title() {
+        let s = scan(&[
+            r#"{"parentUuid":null,"type":"user","message":{"role":"user","content":"<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>214</command-args>"},"cwd":"/srv/app"}"#,
+        ]);
+        assert_eq!(s.first_prompt, None);
+        assert_eq!(s.first_command.as_deref(), Some("/review 214"));
+        assert_eq!(s.title(None), "/review 214");
+    }
+
+    #[test]
+    fn title_precedence() {
+        let mut s = Session {
+            first_prompt: Some("first prompt\nsecond line".into()),
+            ..Default::default()
+        };
+        assert_eq!(s.title(None), "first prompt");
+        s.ai_title = Some("ai".into());
+        assert_eq!(s.title(None), "ai");
+        s.agent_name = Some("agent".into());
+        assert_eq!(s.title(None), "agent");
+        assert_eq!(s.title(Some("job")), "job");
+        s.custom_title = Some("custom".into());
+        assert_eq!(s.title(Some("job")), "custom", "a /rename always wins");
+    }
+
+    #[test]
+    fn truncate_counts_chars_not_bytes() {
+        assert_eq!(truncate("héllo wörld", 5), "héllo…");
+        assert_eq!(truncate("short", 10), "short");
+    }
 }
