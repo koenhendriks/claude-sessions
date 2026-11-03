@@ -1,0 +1,191 @@
+name: Release
+
+# Push a tag vX.Y.Z matching the version in Cargo.toml. Runs CI, builds the static binary, the binary tarball and the
+# source tarball, builds both Arch packages, publishes a GitHub release with the commits since the previous tag as
+# changelog, then updates the AUR packages claude-sessions (builds from source) and claude-sessions-bin (repackages
+# the binary tarball). Needs the AUR_SSH_PRIVATE_KEY secret; the AUR step is skipped with a warning without it.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Binary and tarballs
+    needs: ci
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version from tag
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          if [[ $version != "$cargo_version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $cargo_version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - run: rustup update stable --no-self-update && rustup default stable
+      # musl links statically, so the binary runs on any x86_64 Linux.
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          bin=target/x86_64-unknown-linux-musl/release/claude-sessions
+          cp "$bin" dist/claude-sessions-x86_64-linux
+          # claude-sessions-bin repackages this tarball; claude-sessions builds the source tarball.
+          name="claude-sessions-$VERSION-x86_64-linux"
+          mkdir -p "build/$name"
+          cp "$bin" LICENSE README.md "build/$name/"
+          tar -C build -czf "dist/$name.tar.gz" "$name"
+          git archive --format=tar.gz --prefix="claude-sessions-$VERSION/" -o "dist/claude-sessions-$VERSION.tar.gz" "$GITHUB_SHA"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  arch:
+    name: Arch and AUR packages
+    needs: build
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      # The release does not exist yet, so each tarball sits next to its PKGBUILD and makepkg uses it instead of
+      # downloading; the checksums are the ones AUR users will verify against the release assets.
+      - name: Generate AUR packages
+        run: |
+          src="dist/claude-sessions-$VERSION.tar.gz" bin="dist/claude-sessions-$VERSION-x86_64-linux.tar.gz"
+          tools/aur-pkgbuild.sh "$VERSION" "$(sha256sum "$src" | cut -d' ' -f1)" aur/claude-sessions
+          tools/aur-pkgbuild.sh --bin "$VERSION" "$(sha256sum "$bin" | cut -d' ' -f1)" aur/claude-sessions-bin
+          cp "$src" aur/claude-sessions/
+          cp "$bin" aur/claude-sessions-bin/
+
+      - name: Build packages
+        run: |
+          pacman -Syu --noconfirm
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/builder
+          chown -R builder: aur
+          for pkg in claude-sessions claude-sessions-bin; do
+            su builder -c "cd '$PWD/aur/$pkg' && makepkg --syncdeps --noconfirm && makepkg --printsrcinfo >.SRCINFO"
+          done
+
+      # Both packages share package(); they must install exactly the same files.
+      - name: Compare package contents
+        run: |
+          list() { bsdtar -tf "$1" | grep -v '^\.' | sort; }
+          diff <(list aur/claude-sessions/claude-sessions-"$VERSION"-1-x86_64.pkg.tar.zst) \
+            <(list aur/claude-sessions-bin/claude-sessions-bin-"$VERSION"-1-x86_64.pkg.tar.zst)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aur
+          path: |
+            aur/*/PKGBUILD
+            aur/*/.SRCINFO
+          include-hidden-files: true
+
+  release:
+    name: GitHub release
+    needs: [build, arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The changelog is every commit since the previous v* tag.
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tools/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare" >notes.md
+          cat notes.md
+          (cd dist && sha256sum * >SHA256SUMS && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+
+  aur:
+    name: Publish to AUR
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Check for the AUR key
+        id: key
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z $AUR_SSH_PRIVATE_KEY ]]; then
+            echo "::warning::AUR_SSH_PRIVATE_KEY is not set; the AUR packages were not updated."
+            echo "present=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v8
+        if: steps.key.outputs.present == 'true'
+        with:
+          name: aur
+          path: aur
+
+      # Host key pinned to the fingerprint published on aur.archlinux.org instead of trusting ssh-keyscan at run time.
+      - name: Push to AUR
+        if: steps.key.outputs.present == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          install -dm700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" >~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' >~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          for pkg in claude-sessions claude-sessions-bin; do
+            # Cloning a package that does not exist yet gives an empty repository; the first push creates it.
+            git clone "ssh://aur@aur.archlinux.org/$pkg.git" "repo-$pkg"
+            cp "aur/$pkg/PKGBUILD" "aur/$pkg/.SRCINFO" "repo-$pkg/"
+            git -C "repo-$pkg" config user.name "Koen Hendriks"
+            git -C "repo-$pkg" config user.email "info@koenhendriks.nl"
+            git -C "repo-$pkg" add PKGBUILD .SRCINFO
+            if git -C "repo-$pkg" diff --cached --quiet; then
+              echo "$pkg already at $VERSION"
+            else
+              git -C "repo-$pkg" commit -m "Update to $VERSION"
+              git -C "repo-$pkg" push origin HEAD:master
+            fi
+          done
