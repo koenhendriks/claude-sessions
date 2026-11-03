@@ -8,7 +8,16 @@ Claude Code's background-session list only shows sessions that ran in the backgr
 
 ## Install
 
-Requires the Claude Code CLI (`claude`) on your `PATH` and Rust 1.88 or newer to build. Linux only for now; macOS should work but is untested.
+Requires the Claude Code CLI (`claude`) on your `PATH`. Linux only for now; macOS should work when built from source but is untested.
+
+Download `claude-sessions-x86_64-linux` from the [latest release](https://github.com/koenhendriks/claude-sessions/releases/latest) (a static binary that runs on any x86_64 Linux), then:
+
+```
+chmod +x claude-sessions-x86_64-linux
+mv claude-sessions-x86_64-linux ~/.local/bin/claude-sessions
+```
+
+Or build it with Rust 1.88 or newer:
 
 ```
 cargo install --locked --git https://github.com/koenhendriks/claude-sessions
@@ -65,11 +74,15 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
-Development happens on a private GitLab instance; this GitHub repository is a read-only mirror of it. CI (`.gitlab-ci.yml`) runs these checks on every branch and merge request, plus a build on Rust 1.88 to keep the declared minimum version honest.
+Development happens on a private GitLab instance; this GitHub repository is a read-only mirror of it. CI runs these checks plus a build on Rust 1.88, to keep the declared minimum version honest, in both places: `.gitlab-ci.yml` on GitLab and `.github/workflows/ci.yml` on GitHub. Keep the two in sync.
 
 ## Releasing
 
 1. Bump `version` in `Cargo.toml` and run `cargo build` so `Cargo.lock` follows.
 2. Commit, then tag and push: `git tag v0.2.0 && git push origin main v0.2.0`.
 
-The tag pipeline checks that the tag matches `Cargo.toml`, builds a static x86_64 Linux binary, uploads it with a SHA-256 checksum to the package registry, and publishes a release whose notes list the commits since the previous tag.
+On both GitLab and GitHub the tag pipeline checks that the tag matches `Cargo.toml`, builds a static x86_64 Linux binary and publishes a release with the binary, its SHA-256 checksum and notes listing the commits since the previous tag.
+
+## License
+
+[MIT](LICENSE)

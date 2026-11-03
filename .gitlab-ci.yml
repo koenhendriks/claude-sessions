@@ -1,3 +1,4 @@
+# GitHub Actions port: .github/workflows/ci.yml; keep the two in sync.
 # Merge requests and branches: rustfmt, clippy, tests and a build on the minimum supported Rust (MSRV).
 # main: also builds the static Linux binary as a job artifact.
 # Semver tags (v1.2.3, must match the version in Cargo.toml): build, upload the binary to the

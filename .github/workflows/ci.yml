@@ -1,0 +1,132 @@
+# Port of .gitlab-ci.yml; keep the two in sync.
+# Pull requests and main: rustfmt, clippy, tests and a build on the minimum supported Rust (MSRV).
+# main: also builds the static Linux binary as a workflow artifact.
+# Semver tags (v1.2.3, must match the version in Cargo.toml): build and publish a GitHub release with
+# the binary, its checksum and notes generated from the commits since the previous tag.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Keep in sync with rust-version in Cargo.toml.
+  MSRV: "1.88"
+  BINARY: claude-sessions-x86_64-linux
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup component add rustfmt
+      - run: cargo fmt --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup component add clippy
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$MSRV" --profile minimal --no-self-update
+      - run: cargo +"$MSRV" check --locked --all-targets
+
+  build:
+    needs: [fmt, clippy, test, msrv]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+      - run: rustup update stable --no-self-update && rustup default stable
+      # musl links statically, so the binary runs on any x86_64 Linux.
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/claude-sessions "dist/$BINARY"
+          cd dist && sha256sum "$BINARY" > "$BINARY.sha256" && cat "$BINARY.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Write release notes
+        run: |
+          tag=$GITHUB_REF_NAME
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "$tag^" 2>/dev/null || true)
+          range=${previous:+$previous..}$tag
+          {
+            echo "## Changes"
+            echo
+            git log --no-merges --pretty='- %s (%h)' "$range"
+            echo
+            echo "## Install"
+            echo
+            echo "Download \`$BINARY\` below (static, any x86_64 Linux), then:"
+            echo
+            echo '```'
+            echo "chmod +x $BINARY && mv $BINARY ~/.local/bin/claude-sessions"
+            echo '```'
+            if [ -n "$previous" ]; then
+              echo
+              echo "**Full changelog:** $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$previous...$tag"
+            fi
+          } > release-notes.md
+          cat release-notes.md
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/$BINARY" "dist/$BINARY.sha256" \
+            --title "$GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag

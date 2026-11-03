@@ -3,6 +3,9 @@ name = "claude-sessions"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
+description = "Fuzzy finder for every Claude Code session on this machine"
+license = "MIT"
+repository = "https://github.com/koenhendriks/claude-sessions"
 
 [dependencies]
 nucleo-matcher = "0.3"
