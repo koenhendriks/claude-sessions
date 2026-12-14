@@ -1,6 +1,6 @@
 #!/bin/sh
 # Prints release notes for <tag>: the commits since the previous vX.Y.Z tag, install instructions and a compare link.
-# Shared by .gitlab-ci.yml and .github/workflows/release.yml; needs the full history (fetch depth 0).
+# Used by .github/workflows/release.yml; needs the full history (fetch depth 0).
 # Usage: tools/release-notes.sh <tag> <compare URL prefix, e.g. https://github.com/owner/repo/compare>
 set -eu
 tag=$1 compare=$2

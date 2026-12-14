@@ -1,4 +1,4 @@
-# Port of .gitlab-ci.yml; keep the two in sync. Releases are in release.yml, which calls this workflow first.
+# Releases are in release.yml, which calls this workflow first.
 # Pull requests and main: rustfmt, clippy, tests, a build on the minimum supported Rust (MSRV) and the Arch package.
 # main: also builds the static Linux binary as a workflow artifact.
 
