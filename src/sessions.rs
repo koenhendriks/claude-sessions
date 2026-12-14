@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
-const CACHE_VERSION: u32 = 5;
+const CACHE_VERSION: u32 = 6;
 const PROMPT_CHARS: usize = 400;
 const ALL_PROMPTS_BYTES: usize = 64 * 1024;
 const CHAT_BYTES: usize = 2 * 1024 * 1024;
@@ -28,6 +28,9 @@ pub struct Session {
     /// Claude's text replies (no tool calls or output), newline separated, capped at CHAT_BYTES. Used by deep search.
     pub chat: String,
     pub prs: Vec<String>,
+    /// Model and effort of the last main-thread assistant reply.
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub continued_in: Option<String>,
     pub mtime: u64,
     pub size: u64,
@@ -44,6 +47,26 @@ impl Session {
             .or(self.first_command.as_deref())
             .map(first_line)
             .unwrap_or_else(|| "(untitled)".into())
+    }
+}
+
+/// "claude-opus-5-5" becomes "opus 5.5"; "claude-sonnet-4-20250514" becomes "sonnet 4".
+pub fn short_model(id: &str) -> String {
+    let rest = id.strip_prefix("claude-").unwrap_or(id);
+    let mut name = Vec::new();
+    let mut version = Vec::new();
+    for part in rest.split('-') {
+        let is_num = !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+        if is_num && part.len() <= 2 {
+            version.push(part);
+        } else if !is_num {
+            name.push(part);
+        }
+    }
+    match (name.is_empty(), version.is_empty()) {
+        (true, _) => id.to_string(),
+        (false, true) => name.join(" "),
+        (false, false) => format!("{} {}", name.join(" "), version.join(".")),
     }
 }
 
@@ -220,6 +243,14 @@ fn scan_file(path: &Path) -> Option<Session> {
             continue;
         }
 
+        if contains(&line, b"\"type\":\"assistant\"")
+            && !contains(&line, b"\"isSidechain\":true")
+            && let Some(m) = raw_str(&line, b"\"model\":\"").filter(|m| !m.starts_with('<'))
+        {
+            s.model = Some(m);
+            s.effort = raw_str(&line, b"\"effort\":\"");
+        }
+
         let need_cwd = s.cwd.is_none() && contains(&line, b"\"cwd\":\"");
         // Tool results are logged as user turns and make up most of the bytes; they carry tool_use_id.
         let need_prompt = s.prompts.len() < ALL_PROMPTS_BYTES
@@ -323,6 +354,14 @@ fn is_wrapper(t: &str) -> bool {
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Value of a simple `"key":"value"` pair, found without parsing the line as JSON.
+fn raw_str(hay: &[u8], key: &[u8]) -> Option<String> {
+    let start = hay.windows(key.len()).position(|w| w == key)? + key.len();
+    let len = hay[start..].iter().position(|&c| c == b'"')?;
+    let val = &hay[start..start + len];
+    (!val.is_empty() && !val.contains(&b'\\')).then(|| String::from_utf8_lossy(val).into_owned())
 }
 
 fn one_line(s: &str) -> String {
@@ -488,6 +527,27 @@ mod tests {
         assert_eq!(s.title(Some("job")), "job");
         s.custom_title = Some("custom".into());
         assert_eq!(s.title(Some("job")), "custom", "a /rename always wins");
+    }
+
+    #[test]
+    fn reads_model_and_effort_of_the_last_main_reply() {
+        let s = scan(&[
+            r#"{"type":"user","message":{"role":"user","content":"hi"},"cwd":"/a"}"#,
+            r#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[]},"effort":"high","cwd":"/a"}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"model":"claude-haiku-5-5","content":[]},"cwd":"/a"}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[]},"cwd":"/a"}"#,
+            r#"{"type":"assistant","message":{"model":"claude-fable-5-2","content":[]},"effort":"xhigh","cwd":"/a"}"#,
+        ]);
+        assert_eq!(s.model.as_deref(), Some("claude-fable-5-2"));
+        assert_eq!(s.effort.as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn short_model_names() {
+        assert_eq!(short_model("claude-opus-5-5"), "opus 5.5");
+        assert_eq!(short_model("claude-fable-5"), "fable 5");
+        assert_eq!(short_model("claude-sonnet-4-20250514"), "sonnet 4");
+        assert_eq!(short_model("claude-3-5-haiku-20241022"), "haiku 3.5");
     }
 
     #[test]

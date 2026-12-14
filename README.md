@@ -72,7 +72,7 @@ Deep search is off by default; toggle it with Ctrl-D or by clicking `[ ] deep se
 
 ## Keys
 
-Enter / click: open in the background and attach. Ctrl-F: open in this terminal. Up/Down, Ctrl-P/N, PgUp/PgDn, mouse wheel: move. Ctrl-U: clear search. Ctrl-D: deep search. Ctrl-W: delete word. Esc / Ctrl-C: quit.
+Enter / click: open in the background and attach. Ctrl-F: open in this terminal. Up/Down, Ctrl-P/N, PgUp/PgDn, mouse wheel: move. Ctrl-U: clear search. Ctrl-D: deep search. Ctrl-G: group by model (newest first within each model, models ordered by their newest session). Ctrl-W: delete word. Esc / Ctrl-C: quit.
 
 Markers: ● running background session, ◆ background session (stopped or done), ▶ open in a terminal.
 

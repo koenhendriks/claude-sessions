@@ -21,6 +21,7 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PROJECT_WIDTH: usize = 26;
+const MODEL_WIDTH: usize = 16;
 
 enum Action {
     BgResume {
@@ -129,6 +130,7 @@ struct App {
     live_rx: mpsc::Receiver<HashMap<String, Live>>,
     query: String,
     deep: bool,
+    group: bool,
     rows: Vec<usize>,
     state: ListState,
     list_area: Rect,
@@ -162,6 +164,7 @@ fn main() {
         live_rx: rx,
         query: String::new(),
         deep: false,
+        group: false,
         rows: Vec::new(),
         state: ListState::default(),
         list_area: Rect::default(),
@@ -247,6 +250,7 @@ impl App {
             KeyCode::PageDown => self.move_by(self.page() as isize),
             KeyCode::Char('u') if ctrl => self.set_query(String::new()),
             KeyCode::Char('d') if ctrl => self.toggle_deep(),
+            KeyCode::Char('g') if ctrl => self.toggle_group(),
             KeyCode::Char('w') if ctrl => {
                 let trimmed = self.query.trim_end();
                 let cut = trimmed.rfind(' ').map_or(0, |i| i + 1);
@@ -279,6 +283,11 @@ impl App {
         self.refilter();
     }
 
+    fn toggle_group(&mut self) {
+        self.group = !self.group;
+        self.refilter();
+    }
+
     fn refilter(&mut self) {
         self.status = None;
         self.confirm = None;
@@ -297,10 +306,26 @@ impl App {
             scored.sort_by_key(|&(_, rank)| std::cmp::Reverse(rank));
             self.rows = scored.into_iter().map(|(i, _)| i).collect();
         }
+        if self.group {
+            self.group_rows_by_model();
+        }
         // Row 0 is "new session"; preselect the best match so Enter opens it.
         self.state
             .select(Some(if self.rows.is_empty() { 0 } else { 1 }));
         *self.state.offset_mut() = 0;
+    }
+
+    /// Groups ordered by their best row (newest, or best match), rows inside a group keep their order.
+    fn group_rows_by_model(&mut self) {
+        let mut groups: Vec<(Option<&str>, Vec<usize>)> = Vec::new();
+        for &i in &self.rows {
+            let model = self.entries[i].session.model.as_deref();
+            match groups.iter_mut().find(|(m, _)| *m == model) {
+                Some((_, rows)) => rows.push(i),
+                None => groups.push((model, vec![i])),
+            }
+        }
+        self.rows = groups.into_iter().flat_map(|(_, rows)| rows).collect();
     }
 
     fn row_count(&self) -> usize {
@@ -390,7 +415,7 @@ fn draw(f: &mut Frame, app: &mut App) {
     let [search, list, detail, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(5),
-        Constraint::Length(8),
+        Constraint::Length(9),
         Constraint::Length(1),
     ])
     .areas(f.area());
@@ -479,6 +504,16 @@ fn draw(f: &mut Frame, app: &mut App) {
             " move · ".dim(),
             "ctrl-u".bold(),
             " clear · ".dim(),
+            if app.group {
+                "ctrl-g".fg(Color::Yellow).bold()
+            } else {
+                "ctrl-g".bold()
+            },
+            if app.group {
+                " group by model: on · ".fg(Color::Yellow).bold()
+            } else {
+                " group by model · ".dim()
+            },
             if app.deep {
                 "ctrl-d".fg(Color::Yellow).bold()
             } else {
@@ -550,6 +585,10 @@ fn session_line<'a>(app: &App, e: &'a Entry, hl: &[u32]) -> Line<'a> {
             ),
             Style::new().fg(Color::Cyan),
         ),
+        Span::styled(
+            format!("{:<w$} ", model_label(s), w = MODEL_WIDTH),
+            Style::new().fg(Color::Magenta).dim(),
+        ),
     ];
     let hl_style = Style::new().fg(Color::Yellow).bold();
     if hl.is_empty() {
@@ -571,6 +610,16 @@ fn session_line<'a>(app: &App, e: &'a Entry, hl: &[u32]) -> Line<'a> {
         ));
     }
     Line::from(spans)
+}
+
+fn model_label(s: &Session) -> String {
+    let Some(model) = &s.model else {
+        return String::new();
+    };
+    match &s.effort {
+        Some(effort) => format!("{} {effort}", sessions::short_model(model)),
+        None => sessions::short_model(model),
+    }
 }
 
 fn detail_widget(app: &App) -> Paragraph<'_> {
@@ -631,6 +680,9 @@ fn detail_widget(app: &App) -> Paragraph<'_> {
     if !s.prs.is_empty() {
         lines.push(Line::from(vec![label("PRs"), Span::raw(s.prs.join("  "))]));
     }
+    if s.model.is_some() {
+        lines.push(Line::from(vec![label("model"), Span::raw(model_label(s))]));
+    }
     let mut state = Vec::new();
     match app.live.as_ref().and_then(|l| l.get(&s.id)) {
         Some(Live::Interactive { pid }) => state.push(format!("open in a terminal (pid {pid})")),
@@ -649,7 +701,7 @@ fn detail_widget(app: &App) -> Paragraph<'_> {
             Span::raw(state.join(" · ")),
         ]));
     }
-    lines.truncate(6);
+    lines.truncate(7);
     Paragraph::new(lines).block(
         Block::bordered()
             .title(format!(" {} ", s.id))
